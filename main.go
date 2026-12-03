@@ -57,20 +57,15 @@ func main() {
 		peerNames:     config.PeerNames,
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	// SIGTERM is what systemd, Docker and Kubernetes send on stop.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	wait := &sync.WaitGroup{}
 	wait.Add(1)
-	go func() {
-		sig := make(chan os.Signal, 1)
-		signal.Notify(sig, syscall.SIGINT)
-
-		<-sig
-		slog.Info("Got signal, quitting")
-		cancel()
-	}()
-
 	tunnelguard.Loop(ctx, wait)
 	wait.Wait()
+	slog.Info("Got signal, quitting")
 }
 
 func setupLogger(verbose bool) {
