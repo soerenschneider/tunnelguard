@@ -293,3 +293,104 @@ func TestLoop_WritesMetricsAtStartupAndStopsOnCancel(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestResetBackoffDelay(t *testing.T) {
+	tests := []struct {
+		attempts int
+		want     time.Duration
+	}{
+		{1, 30 * time.Second},
+		{2, time.Minute},
+		{3, 2 * time.Minute},
+		{4, 4 * time.Minute},
+		{5, 8 * time.Minute},
+		{6, 15 * time.Minute},
+		{100, 15 * time.Minute},
+	}
+	for _, tt := range tests {
+		if got := resetBackoffDelay(tt.attempts); got != tt.want {
+			t.Errorf("resetBackoffDelay(%d) = %s, want %s", tt.attempts, got, tt.want)
+		}
+	}
+}
+
+func TestConditionallyResetPeers_BacksOffWhilePeerStaysStale(t *testing.T) {
+	resetMetrics(t)
+	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := start
+	driver := &fakeDriver{
+		tunnelUp:  true,
+		peers:     map[string]Peer{"a": {PublicKey: "a"}}, // never handshakes
+		endpoints: map[string]string{"a": "a.example.com:51820"},
+	}
+	tg := &Tunnelguard{wg: driver, now: func() time.Time { return now }}
+
+	steps := []struct {
+		at        time.Duration
+		wantReset bool
+	}{
+		{0, true},                  // first reset is immediate
+		{10 * time.Second, false},  // backing off (30s)
+		{30 * time.Second, true},   // second reset, next gap 60s
+		{60 * time.Second, false},  //
+		{90 * time.Second, true},   // third reset, next gap 2m
+		{180 * time.Second, false}, //
+		{210 * time.Second, true},  // fourth reset
+	}
+	for _, step := range steps {
+		now = start.Add(step.at)
+		before := len(driver.resets)
+		tg.conditionallyResetPeers()
+		if gotReset := len(driver.resets) > before; gotReset != step.wantReset {
+			t.Fatalf("at +%s: reset = %v, want %v", step.at, gotReset, step.wantReset)
+		}
+	}
+
+	// The peer recovers: its backoff state is forgotten ...
+	hs := now
+	driver.peers["a"] = Peer{PublicKey: "a", HandshakeLastSeen: &hs}
+	now = now.Add(10 * time.Second)
+	tg.conditionallyResetPeers()
+	if _, ok := tg.resetBackoff["a"]; ok {
+		t.Fatal("backoff state kept for a peer that is no longer stale")
+	}
+
+	// ... so when it goes stale again, it is reset immediately.
+	now = hs.Add(handshakeTimeout)
+	before := len(driver.resets)
+	tg.conditionallyResetPeers()
+	if len(driver.resets) != before+1 {
+		t.Fatal("peer that went stale again was not reset immediately")
+	}
+}
+
+func TestConditionallyResetPeers_ChecksTunnelOncePerTick(t *testing.T) {
+	resetMetrics(t)
+	driver := &fakeDriver{
+		tunnelUp: false,
+		resetErr: errors.New("boom"),
+		peers: map[string]Peer{
+			"a": {PublicKey: "a"},
+			"b": {PublicKey: "b"},
+			"c": {PublicKey: "c"},
+		},
+		endpoints: map[string]string{
+			"a": "a.example.com:51820",
+			"b": "b.example.com:51820",
+			"c": "c.example.com:51820",
+		},
+	}
+	tg := &Tunnelguard{wg: driver}
+
+	tg.conditionallyResetPeers()
+
+	if len(driver.resets) != 3 {
+		t.Fatalf("resets = %d, want 3", len(driver.resets))
+	}
+	if driver.tunnelChecks != 1 || driver.startCalls != 1 {
+		t.Errorf("IsTunnelUp calls = %d, StartTunnel calls = %d, want 1 each", driver.tunnelChecks, driver.startCalls)
+	}
+	if got := metrics.ErrorsTotal["reset_peer"]; got != 3 {
+		t.Errorf("ErrorsTotal[reset_peer] = %d, want 3", got)
+	}
+}

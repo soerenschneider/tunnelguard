@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +16,12 @@ import (
 const (
 	handshakeTimeout   = 180 * time.Second
 	defaultWaitSeconds = 30
+
+	// A peer that stays stale is reset again after resetBackoffBase, then
+	// with exponentially growing gaps up to resetBackoffMax. This keeps a
+	// permanently offline peer from being re-resolved every 30s forever.
+	resetBackoffBase = defaultWaitSeconds * time.Second
+	resetBackoffMax  = 15 * time.Minute
 )
 
 // hostnameLabelRegex matches a single RFC 1123 DNS label (max. 63 chars).
@@ -50,6 +57,62 @@ type Tunnelguard struct {
 	metricsWriter *MetricsWriter
 
 	metricsWriteFailing bool
+
+	// resetBackoff tracks consecutive resets of peers that stay stale.
+	resetBackoff map[string]*resetState
+	// now returns the current time; nil means time.Now. Overridden in tests.
+	now func() time.Time
+}
+
+type resetState struct {
+	attempts    int
+	nextAttempt time.Time
+}
+
+func (t *Tunnelguard) clock() time.Time {
+	if t.now != nil {
+		return t.now()
+	}
+	return time.Now()
+}
+
+// resetBackoffDelay returns how long to wait after the given number of
+// consecutive resets before trying again.
+func resetBackoffDelay(attempts int) time.Duration {
+	delay := resetBackoffBase
+	for i := 1; i < attempts && delay < resetBackoffMax; i++ {
+		delay *= 2
+	}
+	return min(delay, resetBackoffMax)
+}
+
+// resetDue reports whether a stale peer may be reset now.
+func (t *Tunnelguard) resetDue(publicKey string, now time.Time) bool {
+	state, ok := t.resetBackoff[publicKey]
+	return !ok || !now.Before(state.nextAttempt)
+}
+
+func (t *Tunnelguard) recordReset(publicKey string, now time.Time) {
+	if t.resetBackoff == nil {
+		t.resetBackoff = make(map[string]*resetState)
+	}
+	state, ok := t.resetBackoff[publicKey]
+	if !ok {
+		state = &resetState{}
+		t.resetBackoff[publicKey] = state
+	}
+	state.attempts++
+	state.nextAttempt = now.Add(resetBackoffDelay(state.attempts))
+}
+
+// pruneResetBackoff forgets peers that are no longer stale, so a peer that
+// recovered and later goes stale again is reset immediately.
+func (t *Tunnelguard) pruneResetBackoff(stale []Peer) {
+	for publicKey := range t.resetBackoff {
+		if !slices.ContainsFunc(stale, func(p Peer) bool { return p.PublicKey == publicKey }) {
+			delete(t.resetBackoff, publicKey)
+		}
+	}
 }
 
 func (t *Tunnelguard) Loop(ctx context.Context, wg *sync.WaitGroup) {
@@ -161,10 +224,28 @@ func (t *Tunnelguard) conditionallyResetPeers() float64 {
 		return defaultWaitSeconds
 	}
 
-	stalePeers := getPeersToReset(peers, time.Now(), handshakeTimeout)
+	now := t.clock()
+	stalePeers := getPeersToReset(peers, now, handshakeTimeout)
+	t.pruneResetBackoff(stalePeers.Stale)
+
+	resetFailed := false
 	for _, peer := range stalePeers.Stale {
+		if !t.resetDue(peer.PublicKey, now) {
+			slog.Debug("peer still stale, backing off before next reset", "pub_key", peer.PublicKey,
+				"next_attempt", t.resetBackoff[peer.PublicKey].nextAttempt)
+			continue
+		}
+
 		slog.Info("resetting stale peer", "peer", peer.PublicKey, "never_seen", peer.HandshakeLastSeen == nil)
-		t.resetPeer(peer)
+		if err := t.resetPeer(peer); err != nil {
+			resetFailed = true
+		}
+		t.recordReset(peer.PublicKey, now)
+	}
+
+	// Check the tunnel once per tick, not once per failed peer.
+	if resetFailed {
+		t.conditionallyFixTunnel()
 	}
 
 	t.exportHandshakeMetrics(peers)
@@ -188,7 +269,7 @@ func (t *Tunnelguard) exportHandshakeMetrics(peers map[string]Peer) {
 	}
 }
 
-func (t *Tunnelguard) resetPeer(peer Peer) {
+func (t *Tunnelguard) resetPeer(peer Peer) error {
 	if metrics.PeerResets[peer.PublicKey] == nil {
 		metrics.PeerResets[peer.PublicKey] = &peerMetricValue{}
 	}
@@ -198,8 +279,9 @@ func (t *Tunnelguard) resetPeer(peer Peer) {
 	if err := t.wg.ResetPeer(peer.PublicKey, peer.Endpoint); err != nil {
 		slog.Error("failed to reset peer", "error", err)
 		metrics.ErrorsTotal["reset_peer"]++
-		t.conditionallyFixTunnel()
+		return err
 	}
+	return nil
 }
 
 // isResettableEndpoint reports whether a peer's endpoint is worth re-applying.
