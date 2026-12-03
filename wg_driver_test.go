@@ -262,3 +262,25 @@ func TestRunCmd_IncludesStderr(t *testing.T) {
 		t.Fatalf("expected error containing stderr, got %v", err)
 	}
 }
+
+func TestHasInterface(t *testing.T) {
+	tests := []struct {
+		name   string
+		output string
+		iface  string
+		want   bool
+	}{
+		{"exact match", "wg0\n", "wg0", true},
+		{"one of several", "wg1 wg0 wg2\n", "wg0", true},
+		{"prefix of other interface", "wg01 wg0-backup\n", "wg0", false},
+		{"case sensitive", "WG0\n", "wg0", false},
+		{"no interfaces", "\n", "wg0", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := hasInterface([]byte(tt.output), tt.iface); got != tt.want {
+				t.Errorf("hasInterface(%q, %q) = %v, want %v", tt.output, tt.iface, got, tt.want)
+			}
+		})
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -53,12 +54,19 @@ func (w *WgCli) StartTunnel() error {
 }
 
 func (w *WgCli) IsTunnelUp() (bool, error) {
-	out, err := runCmd(wgCmdTimeout, "wg", "show")
+	out, err := runCmd(wgCmdTimeout, "wg", "show", "interfaces")
 	if err != nil {
 		return false, err
 	}
 
-	return strings.Contains(string(out), fmt.Sprintf("interface: %s", strings.ToLower(w.interfaceName))), nil
+	return hasInterface(out, w.interfaceName), nil
+}
+
+// hasInterface reports whether the whitespace-separated interface list printed
+// by `wg show interfaces` contains exactly the given name. Interface names are
+// case-sensitive on Linux, and a substring match would confuse wg0 with wg01.
+func hasInterface(wgShowInterfacesOutput []byte, name string) bool {
+	return slices.Contains(strings.Fields(string(wgShowInterfacesOutput)), name)
 }
 
 func (w *WgCli) ResetPeer(publicKey string, endpoint string) error {
