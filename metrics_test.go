@@ -83,3 +83,39 @@ func TestMetricsWriterDump_CleansUpTempOnFailure(t *testing.T) {
 		t.Errorf("temp file left behind after failure, stat err = %v", err)
 	}
 }
+
+// TestRender_HelpAndTypeMatchSamples ensures every sample belongs to a metric
+// family declared by the preceding HELP and TYPE lines.
+func TestRender_HelpAndTypeMatchSamples(t *testing.T) {
+	m := Metrics{
+		Version:                  map[string]string{"go": "1", "app": "dev"},
+		ErrorsTotal:              map[string]int64{"get_peers": 1},
+		PeerResets:               map[string]*peerMetricValue{"key": {Value: 1}},
+		LatestHandshakeTimestamp: map[string]*peerMetricValue{"key": {Value: 1}},
+	}
+	var buf bytes.Buffer
+	if err := m.Render(&buf); err != nil {
+		t.Fatal(err)
+	}
+
+	var help, typ string
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		fields := strings.Fields(line)
+		switch {
+		case strings.HasPrefix(line, "# HELP "):
+			help = fields[2]
+		case strings.HasPrefix(line, "# TYPE "):
+			typ = fields[2]
+			if typ != help {
+				t.Errorf("TYPE %s does not match HELP %s", typ, help)
+			}
+		default:
+			name := strings.SplitN(fields[0], "{", 2)[0]
+			// Summaries expose _sum and _count samples under the family name.
+			family := strings.TrimSuffix(strings.TrimSuffix(name, "_sum"), "_count")
+			if name != typ && family != typ {
+				t.Errorf("sample %s does not belong to declared metric %s", name, typ)
+			}
+		}
+	}
+}

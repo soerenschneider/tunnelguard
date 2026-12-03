@@ -26,8 +26,8 @@ tunnelguard_errors_total{error="{{ escape $key }}"} {{ $value }}
 {{- end }}
 {{- end }}
 {{- if gt (len .PeerResets) 0 }}
-# HELP tunnelguard_resets_total Number of SSH restart errors encountered.
-# TYPE tunnelguard_resets_total counter
+# HELP tunnelguard_peers_resets_total Number of times a peer has been reset due to missing handshakes.
+# TYPE tunnelguard_peers_resets_total counter
 {{- range $key, $value := .PeerResets }}
 tunnelguard_peers_resets_total{pub_key="{{ escape $key }}",peer_name="{{ escape $value.PeerName }}"} {{ $value.Value }}
 {{- end }}
