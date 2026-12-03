@@ -33,10 +33,10 @@ tunnelguard_peers_resets_total{pub_key="{{ escape $key }}",peer_name="{{ escape 
 {{- end }}
 {{- end }}
 {{- if gt (len .LatestHandshakeTimestamp) 0 }}
-# HELP tunnelguard_peers_latest_handshake_timestap_seconds the timestamp of a peer's most recent handshake
-# TYPE tunnelguard_peers_latest_handshake_timestap_seconds gauge
+# HELP tunnelguard_peers_latest_handshake_timestamp_seconds the timestamp of a peer's most recent handshake
+# TYPE tunnelguard_peers_latest_handshake_timestamp_seconds gauge
 {{- range $key, $value := .LatestHandshakeTimestamp }}
-tunnelguard_peers_latest_handshake_timestap_seconds{pub_key="{{ escape $key }}",resettable="{{ $value.Resettable }}",peer_name="{{ escape $value.PeerName }}"} {{ $value.Value }}
+tunnelguard_peers_latest_handshake_timestamp_seconds{pub_key="{{ escape $key }}",resettable="{{ $value.Resettable }}",peer_name="{{ escape $value.PeerName }}"} {{ $value.Value }}
 {{- end }}
 {{- end }}
 {{- with .Runtime }}

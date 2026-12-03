@@ -106,7 +106,7 @@ Tunnelguard exports Prometheus-compatible metrics for monitoring WireGuard peers
 | `tunnelguard_heartbeat_timestamp_seconds`              | gauge   | The timestamp of the last Tunnelguard invocation.                                                                                                    |
 | `tunnelguard_errors_total`                             | counter | Number of errors encountered by Tunnelguard.                                                                                                         |
 | `tunnelguard_peers_resets_total`                       | counter | Number of times a WireGuard peer has been reset due to missing handshakes. Includes labels for the peer's public key and its nice name (if defined). |
-| `tunnelguard_peers_latest_handshake_timestap_seconds`  | gauge   | The timestamp of a peer's most recent handshake, `0` if it never completed one. Includes labels for the peer's public key, its nice name (if defined) and whether it is `resettable`. Note the spelling `timestap`. |
+| `tunnelguard_peers_latest_handshake_timestamp_seconds` | gauge   | The timestamp of a peer's most recent handshake, `0` if it never completed one. Includes labels for the peer's public key, its nice name (if defined) and whether it is `resettable`. |
 | `tunnelguard_version`                                  | gauge   | Always `1`; labels contain the version of tunnelguard and Go.                                                                                         |
 
 Metrics of peers that are removed from the interface are dropped. Additionally, the standard Go runtime and process metrics (`go_*`, `process_*`) are exported with the label `app="tunnelguard"`.
