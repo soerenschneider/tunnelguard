@@ -57,6 +57,9 @@ func (t *Tunnelguard) Loop(ctx context.Context, wg *sync.WaitGroup) {
 
 		maxHandshakeAge := t.conditionallyResetPeers()
 		delay := time.Second * time.Duration(maxHandshakeAge)
+		// Write right away instead of after the first delay (up to ~3 min),
+		// so the heartbeat isn't stale after a restart.
+		t.dumpMetrics()
 
 		for {
 			select {

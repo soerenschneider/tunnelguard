@@ -395,7 +395,10 @@ func NewMetricsWriter(metricsFile string) (*MetricsWriter, error) {
 	}, nil
 }
 
-func (m *MetricsWriter) Dump() error {
+// Dump atomically replaces the metrics file: it writes to a temp file in the
+// same directory, flushes it to disk and renames it over the target, so
+// node_exporter never reads a partially written file.
+func (m *MetricsWriter) Dump() (err error) {
 	metrics.Runtime = collectRuntimeMetrics()
 
 	tmpFile := fmt.Sprintf("%s.tmp", m.metricsFile)
@@ -404,12 +407,27 @@ func (m *MetricsWriter) Dump() error {
 		return fmt.Errorf("error creating metric file: %w", err)
 	}
 	defer func() {
-		_ = file.Close()
+		if err != nil {
+			_ = file.Close()
+			_ = os.Remove(tmpFile)
+		}
 	}()
 
 	if err := m.tmpl.Execute(file, metrics); err != nil {
 		return fmt.Errorf("could not execute template: %w", err)
 	}
 
-	return os.Rename(tmpFile, m.metricsFile)
+	if err := file.Sync(); err != nil {
+		return fmt.Errorf("could not sync metric file: %w", err)
+	}
+
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("could not close metric file: %w", err)
+	}
+
+	if err := os.Rename(tmpFile, m.metricsFile); err != nil {
+		return fmt.Errorf("could not move metric file into place: %w", err)
+	}
+
+	return nil
 }

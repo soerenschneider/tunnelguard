@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -37,5 +39,47 @@ func TestRender_EscapesPeerNames(t *testing.T) {
 		if strings.HasPrefix(line, "name\"") {
 			t.Errorf("raw newline leaked into output: %q", line)
 		}
+	}
+}
+
+func TestMetricsWriterDump_WritesFileAndRemovesTemp(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "tunnelguard.prom")
+	writer, err := NewMetricsWriter(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writer.Dump(); err != nil {
+		t.Fatalf("Dump() error = %v", err)
+	}
+
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "tunnelguard_heartbeat_timestamp_seconds") {
+		t.Errorf("metrics file missing heartbeat:\n%s", data)
+	}
+	if _, err := os.Stat(target + ".tmp"); !os.IsNotExist(err) {
+		t.Errorf("temp file left behind, stat err = %v", err)
+	}
+}
+
+func TestMetricsWriterDump_CleansUpTempOnFailure(t *testing.T) {
+	// A directory at the target path makes the final rename fail.
+	target := filepath.Join(t.TempDir(), "tunnelguard.prom")
+	if err := os.MkdirAll(filepath.Join(target, "blocker"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := NewMetricsWriter(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writer.Dump(); err == nil {
+		t.Fatal("Dump() succeeded, want error")
+	}
+	if _, err := os.Stat(target + ".tmp"); !os.IsNotExist(err) {
+		t.Errorf("temp file left behind after failure, stat err = %v", err)
 	}
 }
