@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"runtime"
 	"sort"
@@ -15,7 +14,7 @@ import (
 
 const templateData = `# HELP tunnelguard_version version information for the running binary
 # TYPE tunnelguard_version gauge
-tunnelguard_version{app="{{ index .Version "app" }}",go="{{ index .Version "go" }}"} 1
+tunnelguard_version{app="{{ index .Version "app" | escape }}",go="{{ index .Version "go" | escape }}"} 1
 # HELP tunnelguard_heartbeat_timestamp_seconds the timestamp of the invocation
 # TYPE tunnelguard_heartbeat_timestamp_seconds gauge
 tunnelguard_heartbeat_timestamp_seconds {{ .Heartbeat }}
@@ -23,21 +22,21 @@ tunnelguard_heartbeat_timestamp_seconds {{ .Heartbeat }}
 # HELP tunnelguard_errors_total Number of errors.
 # TYPE tunnelguard_errors_total counter
 {{- range $key, $value := .ErrorsTotal }}
-tunnelguard_errors_total{error="{{ $key }}"} {{ $value }}
+tunnelguard_errors_total{error="{{ escape $key }}"} {{ $value }}
 {{- end }}
 {{- end }}
 {{- if gt (len .PeerResets) 0 }}
-# HELP tunnelguard_resets_total Number of SSH restart errors encountered.
-# TYPE tunnelguard_resets_total counter
+# HELP tunnelguard_peers_resets_total Number of times a peer has been reset due to missing handshakes.
+# TYPE tunnelguard_peers_resets_total counter
 {{- range $key, $value := .PeerResets }}
-tunnelguard_peers_resets_total{pub_key="{{ $key }}",peer_name="{{ $value.PeerName }}"} {{ $value.Value }}
+tunnelguard_peers_resets_total{pub_key="{{ escape $key }}",peer_name="{{ escape $value.PeerName }}"} {{ $value.Value }}
 {{- end }}
 {{- end }}
 {{- if gt (len .LatestHandshakeTimestamp) 0 }}
-# HELP tunnelguard_peers_latest_handshake_timestap_seconds the timestamp of a peer's most recent handshake
-# TYPE tunnelguard_peers_latest_handshake_timestap_seconds gauge
+# HELP tunnelguard_peers_latest_handshake_timestamp_seconds the timestamp of a peer's most recent handshake
+# TYPE tunnelguard_peers_latest_handshake_timestamp_seconds gauge
 {{- range $key, $value := .LatestHandshakeTimestamp }}
-tunnelguard_peers_latest_handshake_timestap_seconds{pub_key="{{ $key }}",resettable="{{ $value.Resettable }}",peer_name="{{ $value.PeerName }}"} {{ $value.Value }}
+tunnelguard_peers_latest_handshake_timestamp_seconds{pub_key="{{ escape $key }}",resettable="{{ $value.Resettable }}",peer_name="{{ escape $value.PeerName }}"} {{ $value.Value }}
 {{- end }}
 {{- end }}
 {{- with .Runtime }}
@@ -147,7 +146,18 @@ process_open_fds{app="tunnelguard"} {{ .OpenFDs }}
 {{- end }}
 `
 
-var tmpl = template.Must(template.New("metrics").Parse(templateData))
+// labelValueEscaper applies the escaping the Prometheus text format requires
+// inside label values. Without it, a peer name containing a quote, backslash
+// or newline would make the whole file unparseable for node_exporter.
+var labelValueEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
+
+func escapeLabelValue(s string) string {
+	return labelValueEscaper.Replace(s)
+}
+
+var templateFuncs = template.FuncMap{"escape": escapeLabelValue}
+
+var tmpl = template.Must(template.New("metrics").Funcs(templateFuncs).Parse(templateData))
 
 // processStartTime is captured once at startup; unlike the other runtime
 // values it must not be re-sampled per scrape.
@@ -330,15 +340,15 @@ func gcQuantiles(ms *runtime.MemStats) []gcQuantile {
 }
 
 func addProcessMetrics(rm *runtimeMetrics) {
-	pageSize := uint64(os.Getpagesize())
+	pageSize := os.Getpagesize()
 
-	if b, err := os.ReadFile("/proc/self/statm"); err == nil {
+	if b, err := os.ReadFile("/proc/self/statm"); err == nil && pageSize > 0 {
 		if f := strings.Fields(string(b)); len(f) >= 2 {
 			vsz, err1 := strconv.ParseUint(f[0], 10, 64)
 			rss, err2 := strconv.ParseUint(f[1], 10, 64)
 			if err1 == nil && err2 == nil {
-				rm.VirtualMemoryBytes = formatUint(vsz * pageSize)
-				rm.ResidentMemoryBytes = formatUint(rss * pageSize)
+				rm.VirtualMemoryBytes = formatUint(vsz * uint64(pageSize))
+				rm.ResidentMemoryBytes = formatUint(rss * uint64(pageSize))
 				rm.HaveProcStatm = true
 			}
 		}
@@ -374,7 +384,7 @@ type MetricsWriter struct {
 }
 
 func NewMetricsWriter(metricsFile string) (*MetricsWriter, error) {
-	tmpl, err := template.New("metrics").Parse(templateData)
+	tmpl, err := template.New("metrics").Funcs(templateFuncs).Parse(templateData)
 	if err != nil {
 		return nil, err
 	}
@@ -385,21 +395,39 @@ func NewMetricsWriter(metricsFile string) (*MetricsWriter, error) {
 	}, nil
 }
 
-func (m *MetricsWriter) Dump() error {
+// Dump atomically replaces the metrics file: it writes to a temp file in the
+// same directory, flushes it to disk and renames it over the target, so
+// node_exporter never reads a partially written file.
+func (m *MetricsWriter) Dump() (err error) {
 	metrics.Runtime = collectRuntimeMetrics()
 
 	tmpFile := fmt.Sprintf("%s.tmp", m.metricsFile)
 	file, err := os.Create(tmpFile)
 	if err != nil {
-		log.Fatalf("Error creating file: %v", err)
+		return fmt.Errorf("error creating metric file: %w", err)
 	}
 	defer func() {
-		_ = file.Close()
+		if err != nil {
+			_ = file.Close()
+			_ = os.Remove(tmpFile)
+		}
 	}()
 
 	if err := m.tmpl.Execute(file, metrics); err != nil {
 		return fmt.Errorf("could not execute template: %w", err)
 	}
 
-	return os.Rename(tmpFile, m.metricsFile)
+	if err := file.Sync(); err != nil {
+		return fmt.Errorf("could not sync metric file: %w", err)
+	}
+
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("could not close metric file: %w", err)
+	}
+
+	if err := os.Rename(tmpFile, m.metricsFile); err != nil {
+		return fmt.Errorf("could not move metric file into place: %w", err)
+	}
+
+	return nil
 }

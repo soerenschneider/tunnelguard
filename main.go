@@ -7,6 +7,7 @@ import (
 	"log"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"sync"
@@ -39,6 +40,11 @@ func main() {
 		log.Fatal("could not read config: ", err)
 	}
 
+	if err := checkRequiredBinaries(exec.LookPath); err != nil {
+		slog.Error("missing dependencies", "err", err)
+		os.Exit(1)
+	}
+
 	wgDriver, err := NewWgCli(config.Interface, config.ConfigFile)
 	if err != nil {
 		slog.Error("could not build wg driver", "err", err)
@@ -57,20 +63,15 @@ func main() {
 		peerNames:     config.PeerNames,
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	// SIGTERM is what systemd, Docker and Kubernetes send on stop.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	wait := &sync.WaitGroup{}
 	wait.Add(1)
-	go func() {
-		sig := make(chan os.Signal, 1)
-		signal.Notify(sig, syscall.SIGINT)
-
-		<-sig
-		slog.Info("Got signal, quitting")
-		cancel()
-	}()
-
 	tunnelguard.Loop(ctx, wait)
 	wait.Wait()
+	slog.Info("Got signal, quitting")
 }
 
 func setupLogger(verbose bool) {
@@ -106,9 +107,10 @@ func buildMetricsWriter(config *TunnelguardConfig) (*MetricsWriter, error) {
 		isUsingDefaultValue := config.MetricsFile == defaultMetricsFile
 		if isUsingDefaultValue {
 			slog.Warn("Disabling metrics writer, path does not exist", "path", basePath)
-		} else {
-			return nil, fmt.Errorf("base path for writing metrics does not exist: %w", err)
+			return nil, nil
 		}
+
+		return nil, fmt.Errorf("base path for writing metrics does not exist: %w", err)
 	}
 
 	return NewMetricsWriter(config.MetricsFile)
