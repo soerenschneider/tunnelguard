@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -47,47 +48,22 @@ func NewWgCli(interfaceName string, configFile string) (*WgCli, error) {
 }
 
 func (w *WgCli) StartTunnel() error {
-	args := []string{
-		"wg-quick",
-		"up",
-		w.interfaceName,
-	}
-	cmd := exec.Command(args[0], args[1:]...) //#nosec:G204
-	return cmd.Run()
+	_, err := runCmd(wgQuickTimeout, "wg-quick", "up", w.interfaceName)
+	return err
 }
 
 func (w *WgCli) IsTunnelUp() (bool, error) {
-	cmd := exec.Command("wg", "show")
-
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-
-	err := cmd.Run()
+	out, err := runCmd(wgCmdTimeout, "wg", "show")
 	if err != nil {
-		return false, fmt.Errorf("command failed: %v, output: %s", err, out.String())
+		return false, err
 	}
 
-	output := out.String()
-	if strings.Contains(output, fmt.Sprintf("interface: %s", strings.ToLower(w.interfaceName))) {
-		return true, nil
-	}
-
-	return false, nil
+	return strings.Contains(string(out), fmt.Sprintf("interface: %s", strings.ToLower(w.interfaceName))), nil
 }
 
 func (w *WgCli) ResetPeer(publicKey string, endpoint string) error {
-	args := []string{
-		"wg",
-		"set",
-		w.interfaceName,
-		"peer",
-		publicKey,
-		"endpoint",
-		endpoint,
-	}
-	cmd := exec.Command(args[0], args[1:]...) //#nosec:G204
-	return cmd.Run()
+	_, err := runCmd(wgCmdTimeout, "wg", "set", w.interfaceName, "peer", publicKey, "endpoint", endpoint)
+	return err
 }
 
 func (w *WgCli) AttachEndpoints(peers map[string]Peer) (map[string]Peer, error) {
@@ -146,7 +122,44 @@ type WgHandshakeDataCli struct {
 }
 
 func (w *WgHandshakeDataCli) GetHandshakeData() ([]byte, error) {
-	return exec.Command("wg", "show", w.interfaceName, "latest-handshakes").Output() //#nosec:G204
+	return runCmd(wgCmdTimeout, "wg", "show", w.interfaceName, "latest-handshakes")
+}
+
+const (
+	// wg resolves hostnames when setting an endpoint, so a broken resolver
+	// can otherwise block the loop indefinitely.
+	wgCmdTimeout = 30 * time.Second
+	// wg-quick runs user-defined PreUp/PostUp hooks.
+	wgQuickTimeout = 60 * time.Second
+	// waitDelay bounds how long we wait for I/O after the process is killed,
+	// e.g. when a hook spawned a child that still holds the output pipe.
+	waitDelay = 5 * time.Second
+)
+
+// runCmd executes a command with a timeout and returns its stdout. On failure
+// the error includes stderr, so failures are diagnosable from the logs.
+func runCmd(timeout time.Duration, name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, name, args...) //#nosec:G204
+	cmd.WaitDelay = waitDelay
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("%s %s: timed out after %s", name, strings.Join(args, " "), timeout)
+		}
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return nil, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, msg)
+		}
+		return nil, fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+	}
+
+	return stdout.Bytes(), nil
 }
 
 func parseWireguardConfig(configFile string) (map[string]string, error) {

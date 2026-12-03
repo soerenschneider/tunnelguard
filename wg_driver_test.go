@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -241,5 +242,23 @@ func TestWgCli_AttachEndpoints(t *testing.T) {
 				t.Errorf("AttachEndpoints() got = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestRunCmd_Timeout(t *testing.T) {
+	start := time.Now()
+	_, err := runCmd(100*time.Millisecond, "sleep", "10")
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("expected timeout error, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("runCmd did not honor timeout, took %s", elapsed)
+	}
+}
+
+func TestRunCmd_IncludesStderr(t *testing.T) {
+	_, err := runCmd(5*time.Second, "sh", "-c", "echo boom >&2; exit 3")
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("expected error containing stderr, got %v", err)
 	}
 }
