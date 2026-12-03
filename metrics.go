@@ -340,15 +340,15 @@ func gcQuantiles(ms *runtime.MemStats) []gcQuantile {
 }
 
 func addProcessMetrics(rm *runtimeMetrics) {
-	pageSize := uint64(os.Getpagesize())
+	pageSize := os.Getpagesize()
 
-	if b, err := os.ReadFile("/proc/self/statm"); err == nil {
+	if b, err := os.ReadFile("/proc/self/statm"); err == nil && pageSize > 0 {
 		if f := strings.Fields(string(b)); len(f) >= 2 {
 			vsz, err1 := strconv.ParseUint(f[0], 10, 64)
 			rss, err2 := strconv.ParseUint(f[1], 10, 64)
 			if err1 == nil && err2 == nil {
-				rm.VirtualMemoryBytes = formatUint(vsz * pageSize)
-				rm.ResidentMemoryBytes = formatUint(rss * pageSize)
+				rm.VirtualMemoryBytes = formatUint(vsz * uint64(pageSize))
+				rm.ResidentMemoryBytes = formatUint(rss * uint64(pageSize))
 				rm.HaveProcStatm = true
 			}
 		}
