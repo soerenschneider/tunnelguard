@@ -106,9 +106,10 @@ func buildMetricsWriter(config *TunnelguardConfig) (*MetricsWriter, error) {
 		isUsingDefaultValue := config.MetricsFile == defaultMetricsFile
 		if isUsingDefaultValue {
 			slog.Warn("Disabling metrics writer, path does not exist", "path", basePath)
-		} else {
-			return nil, fmt.Errorf("base path for writing metrics does not exist: %w", err)
+			return nil, nil
 		}
+
+		return nil, fmt.Errorf("base path for writing metrics does not exist: %w", err)
 	}
 
 	return NewMetricsWriter(config.MetricsFile)
