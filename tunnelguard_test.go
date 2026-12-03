@@ -1,6 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"log/slog"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -198,4 +202,48 @@ func Test_isResettableEndpoint(t *testing.T) {
 			}
 		})
 	}
+}
+
+// captureLogs redirects the default slog logger into a buffer for the
+// duration of the test.
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	buf := &bytes.Buffer{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return buf
+}
+
+func TestDumpMetrics_WarnsOncePerFailureStreak(t *testing.T) {
+	logs := captureLogs(t)
+
+	dir := t.TempDir()
+	writer, err := NewMetricsWriter(filepath.Join(dir, "missing", "tunnelguard.prom"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tg := &Tunnelguard{metricsWriter: writer}
+
+	for range 3 {
+		tg.dumpMetrics()
+	}
+	if got := strings.Count(logs.String(), "can not write metrics data"); got != 1 {
+		t.Fatalf("warning logged %d times during failure streak, want 1\n%s", got, logs)
+	}
+
+	// Recover, then fail again: a new failure streak must warn again.
+	writer.metricsFile = filepath.Join(dir, "tunnelguard.prom")
+	tg.dumpMetrics()
+	writer.metricsFile = filepath.Join(dir, "missing", "tunnelguard.prom")
+	tg.dumpMetrics()
+
+	if got := strings.Count(logs.String(), "can not write metrics data"); got != 2 {
+		t.Fatalf("warning logged %d times after recovery and new failure, want 2\n%s", got, logs)
+	}
+}
+
+func TestDumpMetrics_NilWriter(t *testing.T) {
+	tg := &Tunnelguard{}
+	tg.dumpMetrics() // must not panic
 }

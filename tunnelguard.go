@@ -47,6 +47,8 @@ type Tunnelguard struct {
 	peerNames     map[string]string
 	once          sync.Once
 	metricsWriter *MetricsWriter
+
+	metricsWriteFailing bool
 }
 
 func (t *Tunnelguard) Loop(ctx context.Context, wg *sync.WaitGroup) {
@@ -55,7 +57,6 @@ func (t *Tunnelguard) Loop(ctx context.Context, wg *sync.WaitGroup) {
 
 		maxHandshakeAge := t.conditionallyResetPeers()
 		delay := time.Second * time.Duration(maxHandshakeAge)
-		silenceMetricsWriterWarnLogs := false
 
 		for {
 			select {
@@ -64,18 +65,31 @@ func (t *Tunnelguard) Loop(ctx context.Context, wg *sync.WaitGroup) {
 			case <-time.After(delay):
 				maxHandshakeAge := t.conditionallyResetPeers()
 				delay = time.Second * time.Duration(maxHandshakeAge)
-
-				if t.metricsWriter != nil {
-					if err := t.metricsWriter.Dump(); err != nil && !silenceMetricsWriterWarnLogs {
-						silenceMetricsWriterWarnLogs = true
-						slog.Warn("can not write metrics data", "err", err)
-					} else {
-						silenceMetricsWriterWarnLogs = false
-					}
-				}
+				t.dumpMetrics()
 			}
 		}
 	})
+}
+
+// dumpMetrics writes the metrics file, logging a failure only once until a
+// write succeeds again, so a persistent problem doesn't flood the logs.
+func (t *Tunnelguard) dumpMetrics() {
+	if t.metricsWriter == nil {
+		return
+	}
+
+	if err := t.metricsWriter.Dump(); err != nil {
+		if !t.metricsWriteFailing {
+			slog.Warn("can not write metrics data", "err", err)
+		}
+		t.metricsWriteFailing = true
+		return
+	}
+
+	if t.metricsWriteFailing {
+		slog.Info("writing metrics data succeeded again")
+	}
+	t.metricsWriteFailing = false
 }
 
 func (t *Tunnelguard) conditionallyFixTunnel() {
