@@ -17,7 +17,8 @@ const (
 	defaultWaitSeconds = 30
 )
 
-var hostnameRegex = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`)
+// hostnameLabelRegex matches a single RFC 1123 DNS label (max. 63 chars).
+var hostnameLabelRegex = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 
 type WireguardDriver interface {
 	GetPeers() (map[string]Peer, error)
@@ -223,5 +224,27 @@ func isResettableEndpoint(endpoint string) bool {
 		return false
 	}
 
-	return hostnameRegex.MatchString(host)
+	return isValidHostname(host)
+}
+
+// isValidHostname reports whether host is a syntactically valid DNS name,
+// either a single label ("my-endpoint") or fully qualified ("vpn.example.com",
+// optionally with a trailing dot).
+func isValidHostname(host string) bool {
+	host = strings.TrimSuffix(host, ".")
+	if host == "" || len(host) > 253 {
+		return false
+	}
+
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		if !hostnameLabelRegex.MatchString(label) {
+			return false
+		}
+	}
+
+	// An all-numeric last label means this is a malformed IP address such
+	// as 999.999.999.999, not a hostname.
+	tld := labels[len(labels)-1]
+	return strings.Trim(tld, "0123456789") != ""
 }

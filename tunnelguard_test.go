@@ -193,6 +193,55 @@ func Test_isResettableEndpoint(t *testing.T) {
 			},
 			want: false,
 		},
+		{
+			name: "fqdn",
+			args: args{
+				endpoint: "vpn.example.com:51820",
+			},
+			want: true,
+		},
+		{
+			name: "fqdn with trailing dot",
+			args: args{
+				endpoint: "vpn.example.com.:51820",
+			},
+			want: true,
+		},
+		{
+			name: "empty label",
+			args: args{
+				endpoint: "vpn..example.com:51820",
+			},
+			want: false,
+		},
+		{
+			name: "label starting with hyphen",
+			args: args{
+				endpoint: "-vpn.example.com:51820",
+			},
+			want: false,
+		},
+		{
+			name: "label too long",
+			args: args{
+				endpoint: strings.Repeat("a", 64) + ".example.com:51820",
+			},
+			want: false,
+		},
+		{
+			name: "underscore",
+			args: args{
+				endpoint: "my_endpoint.example.com:51820",
+			},
+			want: false,
+		},
+		{
+			name: "invalid port",
+			args: args{
+				endpoint: "vpn.example.com:99999",
+			},
+			want: false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
