@@ -14,7 +14,7 @@ import (
 
 const templateData = `# HELP tunnelguard_version version information for the running binary
 # TYPE tunnelguard_version gauge
-tunnelguard_version{app="{{ index .Version "app" }}",go="{{ index .Version "go" }}"} 1
+tunnelguard_version{app="{{ index .Version "app" | escape }}",go="{{ index .Version "go" | escape }}"} 1
 # HELP tunnelguard_heartbeat_timestamp_seconds the timestamp of the invocation
 # TYPE tunnelguard_heartbeat_timestamp_seconds gauge
 tunnelguard_heartbeat_timestamp_seconds {{ .Heartbeat }}
@@ -22,21 +22,21 @@ tunnelguard_heartbeat_timestamp_seconds {{ .Heartbeat }}
 # HELP tunnelguard_errors_total Number of errors.
 # TYPE tunnelguard_errors_total counter
 {{- range $key, $value := .ErrorsTotal }}
-tunnelguard_errors_total{error="{{ $key }}"} {{ $value }}
+tunnelguard_errors_total{error="{{ escape $key }}"} {{ $value }}
 {{- end }}
 {{- end }}
 {{- if gt (len .PeerResets) 0 }}
 # HELP tunnelguard_resets_total Number of SSH restart errors encountered.
 # TYPE tunnelguard_resets_total counter
 {{- range $key, $value := .PeerResets }}
-tunnelguard_peers_resets_total{pub_key="{{ $key }}",peer_name="{{ $value.PeerName }}"} {{ $value.Value }}
+tunnelguard_peers_resets_total{pub_key="{{ escape $key }}",peer_name="{{ escape $value.PeerName }}"} {{ $value.Value }}
 {{- end }}
 {{- end }}
 {{- if gt (len .LatestHandshakeTimestamp) 0 }}
 # HELP tunnelguard_peers_latest_handshake_timestap_seconds the timestamp of a peer's most recent handshake
 # TYPE tunnelguard_peers_latest_handshake_timestap_seconds gauge
 {{- range $key, $value := .LatestHandshakeTimestamp }}
-tunnelguard_peers_latest_handshake_timestap_seconds{pub_key="{{ $key }}",resettable="{{ $value.Resettable }}",peer_name="{{ $value.PeerName }}"} {{ $value.Value }}
+tunnelguard_peers_latest_handshake_timestap_seconds{pub_key="{{ escape $key }}",resettable="{{ $value.Resettable }}",peer_name="{{ escape $value.PeerName }}"} {{ $value.Value }}
 {{- end }}
 {{- end }}
 {{- with .Runtime }}
@@ -146,7 +146,18 @@ process_open_fds{app="tunnelguard"} {{ .OpenFDs }}
 {{- end }}
 `
 
-var tmpl = template.Must(template.New("metrics").Parse(templateData))
+// labelValueEscaper applies the escaping the Prometheus text format requires
+// inside label values. Without it, a peer name containing a quote, backslash
+// or newline would make the whole file unparseable for node_exporter.
+var labelValueEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
+
+func escapeLabelValue(s string) string {
+	return labelValueEscaper.Replace(s)
+}
+
+var templateFuncs = template.FuncMap{"escape": escapeLabelValue}
+
+var tmpl = template.Must(template.New("metrics").Funcs(templateFuncs).Parse(templateData))
 
 // processStartTime is captured once at startup; unlike the other runtime
 // values it must not be re-sampled per scrape.
@@ -373,7 +384,7 @@ type MetricsWriter struct {
 }
 
 func NewMetricsWriter(metricsFile string) (*MetricsWriter, error) {
-	tmpl, err := template.New("metrics").Parse(templateData)
+	tmpl, err := template.New("metrics").Funcs(templateFuncs).Parse(templateData)
 	if err != nil {
 		return nil, err
 	}
