@@ -54,7 +54,7 @@ Tunnelguard uses a simple configuration file that defines the WireGuard interfac
 {
     "wg_interface_name": "wg0",
     "wg_config_file": "/etc/wireguard/wg0.conf",
-    "pubkey_dict": {
+    "peer_names": {
       "HUB2HTmOU08ceEe2fQMpzXsBEJoxK+UjV+60rTFZfk8=": "Home Router",
       "4HSO4ReY0T4W6pm9/45KaYSllbHboE+W1s+jnvEZZXw=": "Mobile Device"
     },
