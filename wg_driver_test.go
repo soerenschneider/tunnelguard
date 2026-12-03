@@ -330,3 +330,41 @@ PublicKey = pub_c
 		t.Errorf("endpoint with trailing comment should be resettable, got %q", got["pub_a"])
 	}
 }
+
+func TestNewWgCli(t *testing.T) {
+	dir := t.TempDir()
+	unreadable := filepath.Join(dir, "unreadable.conf")
+	if err := os.WriteFile(unreadable, []byte("[Peer]\n"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name       string
+		iface      string
+		configFile string
+		wantErr    bool
+	}{
+		{"valid", "wg0", "examples/wg0.conf", false},
+		{"empty interface", "", "examples/wg0.conf", true},
+		{"empty config file", "wg0", "", true},
+		{"missing config file", "wg0", filepath.Join(dir, "missing.conf"), true},
+		{"config file is a directory", "wg0", dir, true},
+	}
+	if os.Geteuid() != 0 { // root can read files regardless of permissions
+		tests = append(tests, struct {
+			name       string
+			iface      string
+			configFile string
+			wantErr    bool
+		}{"unreadable config file", "wg0", unreadable, true})
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := NewWgCli(tt.iface, tt.configFile)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("NewWgCli() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}

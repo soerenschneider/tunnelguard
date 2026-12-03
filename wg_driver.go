@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"os/exec"
 	"slices"
@@ -34,9 +33,10 @@ func NewWgCli(interfaceName string, configFile string) (*WgCli, error) {
 		return nil, errors.New("empty config file provided")
 	}
 
-	if _, err := os.Stat(configFile); os.IsNotExist(err) {
-		slog.Error("wireguard config file does not exist", "file", configFile)
-		os.Exit(1) // Exit with a non-zero status to indicate failure
+	// Parse once up front so a missing, unreadable or broken config is
+	// reported at startup rather than on every loop iteration.
+	if _, err := parseWireguardConfig(configFile); err != nil {
+		return nil, fmt.Errorf("invalid wireguard config file %q: %w", configFile, err)
 	}
 
 	return &WgCli{
