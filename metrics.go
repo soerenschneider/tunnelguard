@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"runtime"
 	"sort"
@@ -391,7 +390,7 @@ func (m *MetricsWriter) Dump() error {
 	tmpFile := fmt.Sprintf("%s.tmp", m.metricsFile)
 	file, err := os.Create(tmpFile)
 	if err != nil {
-		log.Fatalf("Error creating file: %v", err)
+		return fmt.Errorf("error creating metric file: %w", err)
 	}
 	defer func() {
 		_ = file.Close()
