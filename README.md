@@ -1,9 +1,8 @@
 # tunnelguard
 
 [![Go Report Card](https://goreportcard.com/badge/github.com/soerenschneider/tunnelguard)](https://goreportcard.com/report/github.com/soerenschneider/tunnelguard)
-![test-workflow](https://github.com/soerenschneider/tunnelguard/actions/workflows/test.yaml/badge.svg)
-![release-workflow](https://github.com/soerenschneider/tunnelguard/actions/workflows/release-container.yaml/badge.svg)
-![golangci-lint-workflow](https://github.com/soerenschneider/tunnelguard/actions/workflows/golangci-lint.yaml/badge.svg)
+![ci-workflow](https://github.com/soerenschneider/tunnelguard/actions/workflows/ci.yml/badge.svg)
+![release-workflow](https://github.com/soerenschneider/tunnelguard/actions/workflows/release-please.yml/badge.svg)
 
 **tunnelguard** is a lightweight tool that monitors WireGuard peers for their last handshake and resets the peer if no handshake has been sent within a defined time period. This is especially useful in scenarios where the device on the other end of the WireGuard connection has a dynamic IP address, such as devices using dial-up connections or mobile networks with frequently changing IP addresses.
 
@@ -38,6 +37,28 @@ To install **tunnelguard**, you can either download the precompiled binaries or 
 ### Precompiled Binaries
 
 You can download the precompiled binary for your platform from the releases section of this repository.
+
+#### Verifying a release
+Every release ships `checksum.sha256`, signed keyless with [cosign](https://github.com/sigstore/cosign) by the
+release workflow:
+
+```shell
+cosign verify-blob checksum.sha256 \
+  --bundle checksum.sha256.sigstore.json \
+  --certificate-identity "https://github.com/soerenschneider/tunnelguard/.github/workflows/release-please.yml@refs/heads/main" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
+sha256sum -c checksum.sha256 --ignore-missing
+```
+
+Release container images are signed the same way and have an SBOM and build provenance attached:
+
+```shell
+cosign verify ghcr.io/soerenschneider/tunnelguard:<version> \
+  --certificate-identity "https://github.com/soerenschneider/tunnelguard/.github/workflows/release-please.yml@refs/heads/main" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
+```
+
+The builds are reproducible: checking out the release tag and running `make release` yields the same checksums.
 
 ### Building from Source
 
