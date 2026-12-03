@@ -14,6 +14,25 @@ import (
 	"time"
 )
 
+// requiredBinaries are the external commands WgCli shells out to.
+var requiredBinaries = []string{"wg", "wg-quick"}
+
+// checkRequiredBinaries verifies that all commands WgCli needs can be found,
+// so a missing wireguard-tools install fails at startup instead of on every
+// loop iteration.
+func checkRequiredBinaries(lookPath func(string) (string, error)) error {
+	var missing []string
+	for _, bin := range requiredBinaries {
+		if _, err := lookPath(bin); err != nil {
+			missing = append(missing, bin)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("required commands not found in $PATH: %s (is wireguard-tools installed?)", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
 type HandshakeData interface {
 	GetHandshakeData() ([]byte, error)
 }

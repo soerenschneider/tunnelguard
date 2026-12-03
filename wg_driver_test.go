@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -366,5 +367,30 @@ func TestNewWgCli(t *testing.T) {
 				t.Errorf("NewWgCli() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestCheckRequiredBinaries(t *testing.T) {
+	lookPath := func(available ...string) func(string) (string, error) {
+		return func(bin string) (string, error) {
+			if slices.Contains(available, bin) {
+				return "/usr/bin/" + bin, nil
+			}
+			return "", errors.New("not found")
+		}
+	}
+
+	if err := checkRequiredBinaries(lookPath("wg", "wg-quick")); err != nil {
+		t.Errorf("all binaries present: error = %v", err)
+	}
+
+	err := checkRequiredBinaries(lookPath("wg"))
+	if err == nil || !strings.Contains(err.Error(), "wg-quick") {
+		t.Errorf("wg-quick missing: error = %v, want error naming wg-quick", err)
+	}
+
+	err = checkRequiredBinaries(lookPath())
+	if err == nil || !strings.Contains(err.Error(), "wg, wg-quick") {
+		t.Errorf("both missing: error = %v, want error naming both", err)
 	}
 }

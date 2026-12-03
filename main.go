@@ -7,6 +7,7 @@ import (
 	"log"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"sync"
@@ -37,6 +38,11 @@ func main() {
 	config, err := readConfig(flagConfigFile)
 	if err != nil {
 		log.Fatal("could not read config: ", err)
+	}
+
+	if err := checkRequiredBinaries(exec.LookPath); err != nil {
+		slog.Error("missing dependencies", "err", err)
+		os.Exit(1)
 	}
 
 	wgDriver, err := NewWgCli(config.Interface, config.ConfigFile)
