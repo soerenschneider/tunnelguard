@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"slices"
@@ -126,7 +127,9 @@ func (w *WgCli) GetPeers(ctx context.Context) (map[string]Peer, error) {
 		publicKey := columns[0]
 		handshakeTimestamp, err := strconv.ParseInt(columns[1], 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("failed to parse handshake time: %w", err)
+			// Don't let one odd line hide all other peers.
+			slog.Warn("skipping unparsable line in wg output", "line", line, "err", err)
+			continue
 		}
 
 		var handshakeLastSeen *time.Time

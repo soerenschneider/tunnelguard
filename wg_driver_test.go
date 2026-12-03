@@ -62,9 +62,12 @@ func TestGetPeers(t *testing.T) {
 			want: map[string]int64{},
 		},
 		{
-			name:    "unparsable handshake time",
-			out:     "aaa=\tnot-a-number\n",
-			wantErr: true,
+			name: "unparsable line skipped, other peers kept",
+			out:  keyA + "\t1700000000\naaa=\tnot-a-number\n" + keyB + "\t0\n",
+			want: map[string]int64{
+				keyA: 1700000000,
+				keyB: 0,
+			},
 		},
 		{
 			name:    "provider failure propagates",
