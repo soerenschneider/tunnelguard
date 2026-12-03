@@ -21,7 +21,7 @@ const (
 	// with exponentially growing gaps up to resetBackoffMax. This keeps a
 	// permanently offline peer from being re-resolved every 30s forever.
 	resetBackoffBase = defaultWaitSeconds * time.Second
-	resetBackoffMax  = 15 * time.Minute
+	resetBackoffMax  = 8 * time.Minute
 )
 
 // hostnameLabelRegex matches a single RFC 1123 DNS label (max. 63 chars).

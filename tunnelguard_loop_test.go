@@ -322,8 +322,8 @@ func TestResetBackoffDelay(t *testing.T) {
 		{3, 2 * time.Minute},
 		{4, 4 * time.Minute},
 		{5, 8 * time.Minute},
-		{6, 15 * time.Minute},
-		{100, 15 * time.Minute},
+		{6, 8 * time.Minute},
+		{100, 8 * time.Minute},
 	}
 	for _, tt := range tests {
 		if got := resetBackoffDelay(tt.attempts); got != tt.want {
