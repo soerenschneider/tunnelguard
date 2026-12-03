@@ -30,12 +30,30 @@ type fakeDriver struct {
 	tunnelUpErr error
 	startErr    error
 
+	// blockGetPeers makes GetPeers hang until ctx is cancelled, like a wg
+	// command stuck on a slow resolver.
+	blockGetPeers bool
+	// getPeersStarted is closed when GetPeers is first entered.
+	getPeersStarted chan struct{}
+
 	resets       []resetCall
 	startCalls   int
 	tunnelChecks int
 }
 
-func (f *fakeDriver) GetPeers() (map[string]Peer, error) {
+func (f *fakeDriver) GetPeers(ctx context.Context) (map[string]Peer, error) {
+	if f.getPeersStarted != nil {
+		select {
+		case <-f.getPeersStarted:
+		default:
+			close(f.getPeersStarted)
+		}
+	}
+	if f.blockGetPeers {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.getPeersErr != nil {
@@ -62,21 +80,21 @@ func (f *fakeDriver) AttachEndpoints(peers map[string]Peer) (map[string]Peer, er
 	return out, nil
 }
 
-func (f *fakeDriver) ResetPeer(publicKey string, endpoint string) error {
+func (f *fakeDriver) ResetPeer(_ context.Context, publicKey string, endpoint string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.resets = append(f.resets, resetCall{publicKey, endpoint})
 	return f.resetErr
 }
 
-func (f *fakeDriver) StartTunnel() error {
+func (f *fakeDriver) StartTunnel(_ context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.startCalls++
 	return f.startErr
 }
 
-func (f *fakeDriver) IsTunnelUp() (bool, error) {
+func (f *fakeDriver) IsTunnelUp(_ context.Context) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.tunnelChecks++
@@ -122,7 +140,7 @@ func TestConditionallyResetPeers_ResetsOnlyStaleResettablePeers(t *testing.T) {
 	}
 	tg := &Tunnelguard{wg: driver, peerNames: map[string]string{"stale": "Stale Peer"}}
 
-	wait := tg.conditionallyResetPeers()
+	wait := tg.conditionallyResetPeers(context.Background())
 
 	got := make([]string, 0, len(driver.resets))
 	for _, r := range driver.resets {
@@ -168,7 +186,7 @@ func TestConditionallyResetPeers_AllFreshWaitsUntilOldestWouldExpire(t *testing.
 	}
 	tg := &Tunnelguard{wg: driver}
 
-	wait := tg.conditionallyResetPeers()
+	wait := tg.conditionallyResetPeers(context.Background())
 
 	if len(driver.resets) != 0 {
 		t.Errorf("unexpected resets: %v", driver.resets)
@@ -228,7 +246,7 @@ func TestConditionallyResetPeers_DriverErrors(t *testing.T) {
 			resetMetrics(t)
 			tg := &Tunnelguard{wg: tt.driver}
 
-			wait := tg.conditionallyResetPeers()
+			wait := tg.conditionallyResetPeers(context.Background())
 
 			if wait != defaultWaitSeconds {
 				t.Errorf("wait = %v, want %v", wait, float64(defaultWaitSeconds))
@@ -340,7 +358,7 @@ func TestConditionallyResetPeers_BacksOffWhilePeerStaysStale(t *testing.T) {
 	for _, step := range steps {
 		now = start.Add(step.at)
 		before := len(driver.resets)
-		tg.conditionallyResetPeers()
+		tg.conditionallyResetPeers(context.Background())
 		if gotReset := len(driver.resets) > before; gotReset != step.wantReset {
 			t.Fatalf("at +%s: reset = %v, want %v", step.at, gotReset, step.wantReset)
 		}
@@ -350,7 +368,7 @@ func TestConditionallyResetPeers_BacksOffWhilePeerStaysStale(t *testing.T) {
 	hs := now
 	driver.peers["a"] = Peer{PublicKey: "a", HandshakeLastSeen: &hs}
 	now = now.Add(10 * time.Second)
-	tg.conditionallyResetPeers()
+	tg.conditionallyResetPeers(context.Background())
 	if _, ok := tg.resetBackoff["a"]; ok {
 		t.Fatal("backoff state kept for a peer that is no longer stale")
 	}
@@ -358,7 +376,7 @@ func TestConditionallyResetPeers_BacksOffWhilePeerStaysStale(t *testing.T) {
 	// ... so when it goes stale again, it is reset immediately.
 	now = hs.Add(handshakeTimeout)
 	before := len(driver.resets)
-	tg.conditionallyResetPeers()
+	tg.conditionallyResetPeers(context.Background())
 	if len(driver.resets) != before+1 {
 		t.Fatal("peer that went stale again was not reset immediately")
 	}
@@ -382,7 +400,7 @@ func TestConditionallyResetPeers_ChecksTunnelOncePerTick(t *testing.T) {
 	}
 	tg := &Tunnelguard{wg: driver}
 
-	tg.conditionallyResetPeers()
+	tg.conditionallyResetPeers(context.Background())
 
 	if len(driver.resets) != 3 {
 		t.Fatalf("resets = %d, want 3", len(driver.resets))
@@ -393,4 +411,51 @@ func TestConditionallyResetPeers_ChecksTunnelOncePerTick(t *testing.T) {
 	if got := metrics.ErrorsTotal["reset_peer"]; got != 3 {
 		t.Errorf("ErrorsTotal[reset_peer] = %d, want 3", got)
 	}
+}
+
+func TestConditionallyResetPeers_CancelledContextIsNotAnError(t *testing.T) {
+	resetMetrics(t)
+	driver := &fakeDriver{blockGetPeers: true, tunnelUp: false}
+	tg := &Tunnelguard{wg: driver}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	tg.conditionallyResetPeers(ctx)
+
+	if len(metrics.ErrorsTotal) != 0 {
+		t.Errorf("errors counted during shutdown: %v", metrics.ErrorsTotal)
+	}
+	if driver.tunnelChecks != 0 || driver.startCalls != 0 {
+		t.Errorf("tunnel touched during shutdown: %d checks, %d starts", driver.tunnelChecks, driver.startCalls)
+	}
+}
+
+func TestLoop_ShutdownInterruptsBlockedDriverCall(t *testing.T) {
+	resetMetrics(t)
+	driver := &fakeDriver{blockGetPeers: true, getPeersStarted: make(chan struct{})}
+	tg := &Tunnelguard{wg: driver}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	wg := &sync.WaitGroup{}
+	wg.Add(1)
+	done := make(chan struct{})
+	go func() {
+		tg.Loop(ctx, wg)
+		close(done)
+	}()
+
+	select {
+	case <-driver.getPeersStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Loop never called GetPeers")
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Loop did not return while a driver call was blocked")
+	}
+	wg.Wait()
 }

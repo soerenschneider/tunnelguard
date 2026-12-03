@@ -28,11 +28,11 @@ const (
 var hostnameLabelRegex = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 
 type WireguardDriver interface {
-	GetPeers() (map[string]Peer, error)
-	ResetPeer(publicKey string, endpoint string) error
+	GetPeers(ctx context.Context) (map[string]Peer, error)
+	ResetPeer(ctx context.Context, publicKey string, endpoint string) error
 	AttachEndpoints(peers map[string]Peer) (map[string]Peer, error)
-	StartTunnel() error
-	IsTunnelUp() (bool, error)
+	StartTunnel(ctx context.Context) error
+	IsTunnelUp(ctx context.Context) (bool, error)
 }
 
 type WgConfig struct {
@@ -119,7 +119,7 @@ func (t *Tunnelguard) Loop(ctx context.Context, wg *sync.WaitGroup) {
 	t.once.Do(func() {
 		defer wg.Done()
 
-		maxHandshakeAge := t.conditionallyResetPeers()
+		maxHandshakeAge := t.conditionallyResetPeers(ctx)
 		delay := time.Second * time.Duration(maxHandshakeAge)
 		// Write right away instead of after the first delay (up to ~3 min),
 		// so the heartbeat isn't stale after a restart.
@@ -130,7 +130,7 @@ func (t *Tunnelguard) Loop(ctx context.Context, wg *sync.WaitGroup) {
 			case <-ctx.Done():
 				return
 			case <-time.After(delay):
-				maxHandshakeAge := t.conditionallyResetPeers()
+				maxHandshakeAge := t.conditionallyResetPeers(ctx)
 				delay = time.Second * time.Duration(maxHandshakeAge)
 				t.dumpMetrics()
 			}
@@ -159,8 +159,15 @@ func (t *Tunnelguard) dumpMetrics() {
 	t.metricsWriteFailing = false
 }
 
-func (t *Tunnelguard) conditionallyFixTunnel() {
-	connected, err := t.wg.IsTunnelUp()
+func (t *Tunnelguard) conditionallyFixTunnel(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+
+	connected, err := t.wg.IsTunnelUp(ctx)
+	if ctx.Err() != nil {
+		return
+	}
 	if err != nil {
 		slog.Error("error while checking if tunnel is up", "error", err)
 	} else if connected {
@@ -168,7 +175,7 @@ func (t *Tunnelguard) conditionallyFixTunnel() {
 	}
 
 	slog.Warn("Tunnel appears to be down, trying to start tunnel")
-	if err := t.wg.StartTunnel(); err != nil {
+	if err := t.wg.StartTunnel(ctx); err != nil {
 		slog.Error("starting tunnel failed", "error", err)
 	}
 }
@@ -204,13 +211,17 @@ func nextWaitSeconds(maxAge, timeout time.Duration) float64 {
 	return defaultWaitSeconds
 }
 
-func (t *Tunnelguard) conditionallyResetPeers() float64 {
+func (t *Tunnelguard) conditionallyResetPeers(ctx context.Context) float64 {
 	metrics.Heartbeat = time.Now().Unix()
 
-	peers, err := t.wg.GetPeers()
+	peers, err := t.wg.GetPeers(ctx)
+	if ctx.Err() != nil {
+		// Shutting down; a failure caused by the cancellation isn't an error.
+		return defaultWaitSeconds
+	}
 	if err != nil {
 		slog.Error("can't get WireGuard peers", "error", err)
-		t.conditionallyFixTunnel()
+		t.conditionallyFixTunnel(ctx)
 		metrics.ErrorsTotal["get_peers"]++
 		return defaultWaitSeconds
 	}
@@ -220,7 +231,7 @@ func (t *Tunnelguard) conditionallyResetPeers() float64 {
 		metrics.ErrorsTotal["get_endpoint"]++
 		slog.Error("could not get endpoints", "err", err)
 
-		t.conditionallyFixTunnel()
+		t.conditionallyFixTunnel(ctx)
 		return defaultWaitSeconds
 	}
 
@@ -230,6 +241,9 @@ func (t *Tunnelguard) conditionallyResetPeers() float64 {
 
 	resetFailed := false
 	for _, peer := range stalePeers.Stale {
+		if ctx.Err() != nil {
+			return defaultWaitSeconds
+		}
 		if !t.resetDue(peer.PublicKey, now) {
 			slog.Debug("peer still stale, backing off before next reset", "pub_key", peer.PublicKey,
 				"next_attempt", t.resetBackoff[peer.PublicKey].nextAttempt)
@@ -237,7 +251,7 @@ func (t *Tunnelguard) conditionallyResetPeers() float64 {
 		}
 
 		slog.Info("resetting stale peer", "peer", peer.PublicKey, "never_seen", peer.HandshakeLastSeen == nil)
-		if err := t.resetPeer(peer); err != nil {
+		if err := t.resetPeer(ctx, peer); err != nil {
 			resetFailed = true
 		}
 		t.recordReset(peer.PublicKey, now)
@@ -245,7 +259,7 @@ func (t *Tunnelguard) conditionallyResetPeers() float64 {
 
 	// Check the tunnel once per tick, not once per failed peer.
 	if resetFailed {
-		t.conditionallyFixTunnel()
+		t.conditionallyFixTunnel(ctx)
 	}
 
 	t.exportHandshakeMetrics(peers)
@@ -269,14 +283,17 @@ func (t *Tunnelguard) exportHandshakeMetrics(peers map[string]Peer) {
 	}
 }
 
-func (t *Tunnelguard) resetPeer(peer Peer) error {
+func (t *Tunnelguard) resetPeer(ctx context.Context, peer Peer) error {
 	if metrics.PeerResets[peer.PublicKey] == nil {
 		metrics.PeerResets[peer.PublicKey] = &peerMetricValue{}
 	}
 	metrics.PeerResets[peer.PublicKey].Value = metrics.PeerResets[peer.PublicKey].Value + 1
 	metrics.PeerResets[peer.PublicKey].PeerName = t.peerNames[peer.PublicKey]
 	slog.Info("resetting peer", "endpoint", peer.Endpoint, "pub_key", peer.PublicKey)
-	if err := t.wg.ResetPeer(peer.PublicKey, peer.Endpoint); err != nil {
+	if err := t.wg.ResetPeer(ctx, peer.PublicKey, peer.Endpoint); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
 		slog.Error("failed to reset peer", "error", err)
 		metrics.ErrorsTotal["reset_peer"]++
 		return err

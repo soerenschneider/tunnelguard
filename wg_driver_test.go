@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -16,7 +17,7 @@ type fakeHandshakeProvider struct {
 	err error
 }
 
-func (f fakeHandshakeProvider) GetHandshakeData() ([]byte, error) {
+func (f fakeHandshakeProvider) GetHandshakeData(_ context.Context) ([]byte, error) {
 	return f.out, f.err
 }
 
@@ -76,7 +77,7 @@ func TestGetPeers(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w := &WgCli{handshakeProvider: fakeHandshakeProvider{out: []byte(tc.out), err: tc.err}}
 
-			peers, err := w.GetPeers()
+			peers, err := w.GetPeers(context.Background())
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("expected error, got nil")
@@ -250,7 +251,7 @@ func TestWgCli_AttachEndpoints(t *testing.T) {
 
 func TestRunCmd_Timeout(t *testing.T) {
 	start := time.Now()
-	_, err := runCmd(100*time.Millisecond, "sleep", "10")
+	_, err := runCmd(context.Background(), 100*time.Millisecond, "sleep", "10")
 	if err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("expected timeout error, got %v", err)
 	}
@@ -260,7 +261,7 @@ func TestRunCmd_Timeout(t *testing.T) {
 }
 
 func TestRunCmd_IncludesStderr(t *testing.T) {
-	_, err := runCmd(5*time.Second, "sh", "-c", "echo boom >&2; exit 3")
+	_, err := runCmd(context.Background(), 5*time.Second, "sh", "-c", "echo boom >&2; exit 3")
 	if err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("expected error containing stderr, got %v", err)
 	}
@@ -392,5 +393,22 @@ func TestCheckRequiredBinaries(t *testing.T) {
 	err = checkRequiredBinaries(lookPath())
 	if err == nil || !strings.Contains(err.Error(), "wg, wg-quick") {
 		t.Errorf("both missing: error = %v, want error naming both", err)
+	}
+}
+
+func TestRunCmd_ParentCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+	}()
+
+	start := time.Now()
+	_, err := runCmd(ctx, time.Minute, "sleep", "10")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("runCmd() error = %v, want context.Canceled", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("runCmd did not stop on cancellation, took %s", elapsed)
 	}
 }

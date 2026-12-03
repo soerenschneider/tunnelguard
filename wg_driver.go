@@ -34,7 +34,7 @@ func checkRequiredBinaries(lookPath func(string) (string, error)) error {
 }
 
 type HandshakeData interface {
-	GetHandshakeData() ([]byte, error)
+	GetHandshakeData(ctx context.Context) ([]byte, error)
 }
 
 type WgCli struct {
@@ -67,13 +67,13 @@ func NewWgCli(interfaceName string, configFile string) (*WgCli, error) {
 	}, nil
 }
 
-func (w *WgCli) StartTunnel() error {
-	_, err := runCmd(wgQuickTimeout, "wg-quick", "up", w.interfaceName)
+func (w *WgCli) StartTunnel(ctx context.Context) error {
+	_, err := runCmd(ctx, wgQuickTimeout, "wg-quick", "up", w.interfaceName)
 	return err
 }
 
-func (w *WgCli) IsTunnelUp() (bool, error) {
-	out, err := runCmd(wgCmdTimeout, "wg", "show", "interfaces")
+func (w *WgCli) IsTunnelUp(ctx context.Context) (bool, error) {
+	out, err := runCmd(ctx, wgCmdTimeout, "wg", "show", "interfaces")
 	if err != nil {
 		return false, err
 	}
@@ -88,8 +88,8 @@ func hasInterface(wgShowInterfacesOutput []byte, name string) bool {
 	return slices.Contains(strings.Fields(string(wgShowInterfacesOutput)), name)
 }
 
-func (w *WgCli) ResetPeer(publicKey string, endpoint string) error {
-	_, err := runCmd(wgCmdTimeout, "wg", "set", w.interfaceName, "peer", publicKey, "endpoint", endpoint)
+func (w *WgCli) ResetPeer(ctx context.Context, publicKey string, endpoint string) error {
+	_, err := runCmd(ctx, wgCmdTimeout, "wg", "set", w.interfaceName, "peer", publicKey, "endpoint", endpoint)
 	return err
 }
 
@@ -108,8 +108,8 @@ func (w *WgCli) AttachEndpoints(peers map[string]Peer) (map[string]Peer, error) 
 	return ret, nil
 }
 
-func (w *WgCli) GetPeers() (map[string]Peer, error) {
-	output, err := w.handshakeProvider.GetHandshakeData()
+func (w *WgCli) GetPeers(ctx context.Context) (map[string]Peer, error) {
+	output, err := w.handshakeProvider.GetHandshakeData(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get WireGuard status: %w", err)
 	}
@@ -148,8 +148,8 @@ type WgHandshakeDataCli struct {
 	interfaceName string
 }
 
-func (w *WgHandshakeDataCli) GetHandshakeData() ([]byte, error) {
-	return runCmd(wgCmdTimeout, "wg", "show", w.interfaceName, "latest-handshakes")
+func (w *WgHandshakeDataCli) GetHandshakeData(ctx context.Context) ([]byte, error) {
+	return runCmd(ctx, wgCmdTimeout, "wg", "show", w.interfaceName, "latest-handshakes")
 }
 
 const (
@@ -163,10 +163,12 @@ const (
 	waitDelay = 5 * time.Second
 )
 
-// runCmd executes a command with a timeout and returns its stdout. On failure
-// the error includes stderr, so failures are diagnosable from the logs.
-func runCmd(timeout time.Duration, name string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+// runCmd executes a command with a timeout and returns its stdout. The
+// command is also killed when the parent ctx is cancelled, e.g. on shutdown.
+// On failure the error includes stderr, so failures are diagnosable from the
+// logs.
+func runCmd(parent context.Context, timeout time.Duration, name string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, name, args...) //#nosec:G204
@@ -177,6 +179,9 @@ func runCmd(timeout time.Duration, name string, args ...string) ([]byte, error) 
 	cmd.Stderr = &stderr
 
 	if err := cmd.Run(); err != nil {
+		if parent.Err() != nil {
+			return nil, fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), parent.Err())
+		}
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("%s %s: timed out after %s", name, strings.Join(args, " "), timeout)
 		}
