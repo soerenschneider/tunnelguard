@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -282,5 +284,49 @@ func TestHasInterface(t *testing.T) {
 				t.Errorf("hasInterface(%q, %q) = %v, want %v", tt.output, tt.iface, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestParseWireguardConfig_CommentsAndCase(t *testing.T) {
+	const conf = `[Interface]
+PrivateKey = priv # interface comment
+ListenPort = 51820
+
+[Peer] # home router
+PublicKey = pub_a # trailing comment
+Endpoint = vpn.example.com:51820 # home
+AllowedIPs = 10.0.0.2/32
+
+# [Peer] commented out section header must not start a new peer
+# PublicKey = pub_ignored
+
+[peer]
+publickey = pub_b
+ENDPOINT = other.example.com:443
+
+[Peer]
+PublicKey = pub_c
+#Endpoint = disabled.example.com:51820
+`
+	file := filepath.Join(t.TempDir(), "wg.conf")
+	if err := os.WriteFile(file, []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := parseWireguardConfig(file)
+	if err != nil {
+		t.Fatalf("parseWireguardConfig() error = %v", err)
+	}
+
+	want := map[string]string{
+		"pub_a": "vpn.example.com:51820",
+		"pub_b": "other.example.com:443",
+		"pub_c": "",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("parseWireguardConfig() = %v, want %v", got, want)
+	}
+	if !isResettableEndpoint(got["pub_a"]) {
+		t.Errorf("endpoint with trailing comment should be resettable, got %q", got["pub_a"])
 	}
 }

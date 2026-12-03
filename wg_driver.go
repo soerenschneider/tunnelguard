@@ -183,7 +183,7 @@ func parseWireguardConfig(configFile string) (map[string]string, error) {
 	var publicKey, endpoint string
 
 	flush := func() {
-		if currentSection == "Peer" && publicKey != "" {
+		if strings.EqualFold(currentSection, "Peer") && publicKey != "" {
 			peers[publicKey] = endpoint
 		}
 		publicKey, endpoint = "", ""
@@ -191,21 +191,29 @@ func parseWireguardConfig(configFile string) (map[string]string, error) {
 
 	scanner := bufio.NewScanner(file)
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+		line := scanner.Text()
 
-		// Skip empty lines and comments
-		if line == "" || strings.HasPrefix(line, "#") {
+		// Like wg(8), treat everything after '#' as a comment, including
+		// trailing comments such as "Endpoint = host:51820 # home".
+		// '#' can't occur in keys or endpoints, so this is safe.
+		if idx := strings.IndexByte(line, '#'); idx >= 0 {
+			line = line[:idx]
+		}
+		line = strings.TrimSpace(line)
+
+		if line == "" {
 			continue
 		}
 
 		// Handle section headers
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
 			flush()
-			currentSection = strings.Trim(line, "[]")
+			currentSection = strings.TrimSpace(strings.Trim(line, "[]"))
 			continue
 		}
 
-		if currentSection != "Peer" {
+		// wg(8) matches section and key names case-insensitively.
+		if !strings.EqualFold(currentSection, "Peer") {
 			continue
 		}
 
@@ -217,10 +225,10 @@ func parseWireguardConfig(configFile string) (map[string]string, error) {
 		key := strings.TrimSpace(parts[0])
 		value := strings.Trim(strings.TrimSpace(parts[1]), `"`)
 
-		switch key {
-		case "PublicKey":
+		switch {
+		case strings.EqualFold(key, "PublicKey"):
 			publicKey = value
-		case "Endpoint":
+		case strings.EqualFold(key, "Endpoint"):
 			endpoint = value
 		}
 	}
