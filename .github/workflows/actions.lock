@@ -25,6 +25,8 @@ workflows:
         - 'docker/setup-buildx-action@v4.4.1'
         - 'googleapis/release-please-action@v5.0.0'
         - 'sigstore/cosign-installer@v4.1.4'
+    '.github/workflows/verify.yaml':
+        - 'actions/checkout@v7.0.1'
 dependencies:
     'actions/checkout@v7.0.1':
         ref: 'v7.0.1'
