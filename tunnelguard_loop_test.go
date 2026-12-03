@@ -459,3 +459,43 @@ func TestLoop_ShutdownInterruptsBlockedDriverCall(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestConditionallyResetPeers_PrunesMetricsOfRemovedPeers(t *testing.T) {
+	resetMetrics(t)
+	driver := &fakeDriver{
+		tunnelUp: true,
+		peers: map[string]Peer{
+			"kept":    {PublicKey: "kept"},
+			"removed": {PublicKey: "removed"},
+		},
+		endpoints: map[string]string{
+			"kept":    "kept.example.com:51820",
+			"removed": "removed.example.com:51820",
+		},
+	}
+	tg := &Tunnelguard{wg: driver}
+
+	tg.conditionallyResetPeers(context.Background())
+	for _, key := range []string{"kept", "removed"} {
+		if metrics.LatestHandshakeTimestamp[key] == nil || metrics.PeerResets[key] == nil {
+			t.Fatalf("expected metrics for peer %q after first run", key)
+		}
+	}
+
+	delete(driver.peers, "removed")
+	tg.conditionallyResetPeers(context.Background())
+
+	if metrics.LatestHandshakeTimestamp["removed"] != nil || metrics.PeerResets["removed"] != nil {
+		t.Error("metrics of removed peer were not pruned")
+	}
+	if metrics.LatestHandshakeTimestamp["kept"] == nil || metrics.PeerResets["kept"] == nil {
+		t.Error("metrics of remaining peer were pruned")
+	}
+
+	// A failed read must not wipe the metrics.
+	driver.getPeersErr = errors.New("boom")
+	tg.conditionallyResetPeers(context.Background())
+	if metrics.LatestHandshakeTimestamp["kept"] == nil {
+		t.Error("metrics pruned after GetPeers failed")
+	}
+}

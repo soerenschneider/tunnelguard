@@ -268,6 +268,19 @@ func (t *Tunnelguard) conditionallyResetPeers(ctx context.Context) float64 {
 }
 
 func (t *Tunnelguard) exportHandshakeMetrics(peers map[string]Peer) {
+	// Drop series of peers that are no longer configured on the interface,
+	// so alerts don't keep firing on their last, ever-aging handshake.
+	for publicKey := range metrics.LatestHandshakeTimestamp {
+		if _, ok := peers[publicKey]; !ok {
+			delete(metrics.LatestHandshakeTimestamp, publicKey)
+		}
+	}
+	for publicKey := range metrics.PeerResets {
+		if _, ok := peers[publicKey]; !ok {
+			delete(metrics.PeerResets, publicKey)
+		}
+	}
+
 	for _, peer := range peers {
 		var ts int64
 		if peer.HandshakeLastSeen != nil {
